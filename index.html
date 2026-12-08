@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ميكسر الصوت</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#111827">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:Tahoma,Arial,sans-serif;background:#111827;color:#f3f4f6;padding:16px}
+h1{font-size:20px;margin:0 0 12px}
+#top{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:16px;background:#1f2937;padding:12px;border-radius:10px}
+button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:8px 14px;font-size:14px;cursor:pointer}
+button.alt{background:#374151}
+button.on{background:#dc2626}
+#channels{display:flex;gap:12px;flex-wrap:wrap}
+.ch{background:#1f2937;border-radius:10px;padding:12px;width:260px}
+.ch h3{margin:0 0 8px;font-size:16px}
+.ch label{display:block;font-size:12px;margin-top:6px;color:#9ca3af}
+.ch input[type=range]{width:100%}
+.meter{height:8px;background:#374151;border-radius:4px;overflow:hidden;margin:6px 0}
+.meter div{height:100%;width:0;background:#22c55e}
+.ch textarea{width:100%;height:60px;background:#111827;color:#f3f4f6;border:1px solid #374151;border-radius:6px;font-size:11px}
+.presets{display:flex;gap:4px;flex-wrap:wrap;margin:6px 0}
+.presets button{padding:4px 8px;font-size:12px;background:#4b5563}
+.master{background:#1f2937;padding:12px;border-radius:10px;margin-top:16px;max-width:300px}
+</style>
+</head>
+<body>
+<h1>ميكسر الصوت - المستقبل</h1>
+<div id="top">
+<button id="addBtn">إضافة مايك جديد</button>
+<button id="recBtn" class="alt">بدء التسجيل</button>
+<span id="status"></span>
+</div>
+<div id="channels"></div>
+<div class="master">
+<h3>الماستر</h3>
+<label>مستوى الصوت الكلي</label>
+<input type="range" id="masterVol" min="0" max="1.5" step="0.01" value="1">
+</div>
+
+<script>
+const AC = new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+const masterGain = AC.createGain();
+const masterComp = AC.createDynamicsCompressor();
+masterGain.connect(masterComp);
+masterComp.connect(AC.destination);
+const recDest = AC.createMediaStreamDestination();
+masterComp.connect(recDest);
+document.getElementById('masterVol').oninput = e => masterGain.gain.value = e.target.value;
+
+const PRESETS = {
+  clean:{low:0,mid:0,high:0,hp:60,gate:0,comp:0,rev:0,echo:0},
+  man:{low:4,mid:0,high:-2,hp:80,gate:0.01,comp:0.4,rev:0,echo:0},
+  woman:{low:-3,mid:2,high:3,hp:120,gate:0.01,comp:0.4,rev:0,echo:0},
+  cathedral:{low:0,mid:0,high:0,hp:80,gate:0.01,comp:0.3,rev:0.35,echo:0},
+  cave:{low:3,mid:-1,high:-3,hp:80,gate:0.01,comp:0.3,rev:0.25,echo:0.3}
+};
+const PNAMES = {clean:'صافي',man:'صوت رجالة',woman:'صوت ستات',cathedral:'كاتدرائية',cave:'كهف'};
+
+function makeImpulse(seconds, decay){
+  const rate = AC.sampleRate, len = rate*seconds;
+  const buf = AC.createBuffer(2,len,rate);
+  for(let c=0;c<2;c++){
+    const d = buf.getChannelData(c);
+    for(let i=0;i<len;i++) d[i]=(Math.random()*2-1)*Math.pow(1-i/len,decay);
+  }
+  return buf;
+}
+
+const channels = [];
+
+function createChannel(index){
+  const ch = {index, muted:false, pc:null, nodes:{}, gateOpen:true};
+  const el = document.createElement('div');
+  el.className='ch';
+  let presetBtns = '';
+  for(const k in PNAMES) presetBtns += '<button data-p="'+k+'">'+PNAMES[k]+'</button>';
+  el.innerHTML =
+   '<h3>مايك '+(index+1)+'</h3>'+
+   '<textarea class="offer" readonly placeholder="الكود هيظهر هنا"></textarea>'+
+   '<button class="copyOffer alt">نسخ الكود</button>'+
+   '<textarea class="answer" placeholder="الصق كود الرد من التليفون هنا"></textarea>'+
+   '<button class="connect">اتصال</button>'+
+   '<div class="meter"><div></div></div>'+
+   '<div class="presets">'+presetBtns+'</div>'+
+   '<label>مستوى الصوت</label><input type="range" class="vol" min="0" max="1.5" step="0.01" value="1">'+
+   '<label>بان (يمين / شمال)</label><input type="range" class="pan" min="-1" max="1" step="0.01" value="0">'+
+   '<label>بيس</label><input type="range" class="low" min="-12" max="12" step="0.5" value="0">'+
+   '<label>وسط</label><input type="range" class="mid" min="-12" max="12" step="0.5" value="0">'+
+   '<label>تريبل</label><input type="range" class="high" min="-12" max="12" step="0.5" value="0">'+
+   '<label>فلتر الدمدمة (هرتز)</label><input type="range" class="hp" min="20" max="400" step="5" value="60">'+
+   '<label>نويز جيت (0 = مقفول)</label><input type="range" class="gate" min="0" max="0.1" step="0.001" value="0">'+
+   '<label>كومبريسور</label><input type="range" class="comp" min="0" max="1" step="0.01" value="0">'+
+   '<label>ريفيرب</label><input type="range" class="rev" min="0" max="1" step="0.01" value="0">'+
+   '<label>صدى</label><input type="range" class="echo" min="0" max="1" step="0.01" value="0">'+
+   '<button class="mute alt">كتم</button>';
+  document.getElementById('channels').appendChild(el);
+  ch.el = el;
+
+  const q = s => el.querySelector(s);
+  ch.q = q;
+
+  // build the audio graph (the source is connected later when the stream arrives)
+  const n = ch.nodes;
+  n.hp = AC.createBiquadFilter(); n.hp.type='highpass'; n.hp.frequency.value=60;
+  n.low = AC.createBiquadFilter(); n.low.type='lowshelf'; n.low.frequency.value=200;
+  n.mid = AC.createBiquadFilter(); n.mid.type='peaking'; n.mid.frequency.value=1500; n.mid.Q.value=0.8;
+  n.high = AC.createBiquadFilter(); n.high.type='highshelf'; n.high.frequency.value=5000;
+  n.comp = AC.createDynamicsCompressor();
+  n.gate = AC.createGain();
+  n.dry = AC.createGain();
+  n.revSend = AC.createGain(); n.revSend.gain.value=0;
+  n.conv = AC.createConvolver(); n.conv.buffer = makeImpulse(3,2.5);
+  n.echoSend = AC.createGain(); n.echoSend.gain.value=0;
+  n.delay = AC.createDelay(2); n.delay.delayTime.value=0.28;
+  n.fb = AC.createGain(); n.fb.gain.value=0.4;
+  n.pan = AC.createStereoPanner();
+  n.vol = AC.createGain();
+  n.analyser = AC.createAnalyser(); n.analyser.fftSize=512;
+
+  n.hp.connect(n.low); n.low.connect(n.mid); n.mid.connect(n.high);
+  n.high.connect(n.comp); n.comp.connect(n.gate);
+  n.gate.connect(n.dry); n.dry.connect(n.pan);
+  n.gate.connect(n.revSend); n.revSend.connect(n.conv); n.conv.connect(n.pan);
+  n.gate.connect(n.echoSend); n.echoSend.connect(n.delay); n.delay.connect(n.fb); n.fb.connect(n.delay); n.delay.connect(n.pan);
+  n.pan.connect(n.vol); n.vol.connect(masterGain);
+  n.vol.connect(n.analyser);
+
+  function apply(){
+    n.vol.gain.value = ch.muted ? 0 : parseFloat(q('.vol').value);
+    n.pan.pan.value = parseFloat(q('.pan').value);
+    n.low.gain.value = parseFloat(q('.low').value);
+    n.mid.gain.value = parseFloat(q('.mid').value);
+    n.high.gain.value = parseFloat(q('.high').value);
+    n.hp.frequency.value = parseFloat(q('.hp').value);
+    n.revSend.gain.value = parseFloat(q('.rev').value);
+    n.echoSend.gain.value = parseFloat(q('.echo').value);
+    const c = parseFloat(q('.comp').value);
+    n.comp.threshold.value = -10 - c*30;
+    n.comp.ratio.value = 1 + c*11;
+  }
+  ['vol','pan','low','mid','high','hp','rev','echo','comp'].forEach(k => q('.'+k).oninput = apply);
+  ch.apply = apply;
+
+  q('.mute').onclick = () => {
+    ch.muted = !ch.muted;
+    q('.mute').textContent = ch.muted ? 'إلغاء الكتم' : 'كتم';
+    q('.mute').classList.toggle('on', ch.muted);
+    apply();
+  };
+
+  el.querySelectorAll('.presets button').forEach(b => {
+    b.onclick = () => {
+      const p = PRESETS[b.dataset.p];
+      for(const k in p) q('.'+k).value = p[k];
+      apply();
+    };
+  });
+
+  // gate and meter loop
+  const buf = new Uint8Array(n.analyser.fftSize);
+  function loop(){
+    n.analyser.getByteTimeDomainData(buf);
+    let peak = 0;
+    for(let i=0;i<buf.length;i++){ const v = Math.abs(buf[i]-128)/128; if(v>peak) peak=v; }
+    q('.meter div').style.width = Math.min(100, peak*140)+'%';
+    const th = parseFloat(q('.gate').value);
+    if(th>0){
+      const target = peak > th ? 1 : 0;
+      n.gate.gain.setTargetAtTime(target, AC.currentTime, target ? 0.01 : 0.15);
+    } else {
+      n.gate.gain.setTargetAtTime(1, AC.currentTime, 0.01);
+    }
+    requestAnimationFrame(loop);
+  }
+  loop();
+
+  // WebRTC: no servers, local network only
+  function waitIce(pc){
+    return new Promise(res => {
+      if(pc.iceGatheringState==='complete') return res();
+      pc.onicegatheringstatechange = () => { if(pc.iceGatheringState==='complete') res(); };
+      setTimeout(res, 2500);
+    });
+  }
+  async function makeOffer(){
+    const pc = new RTCPeerConnection({iceServers:[]});
+    ch.pc = pc;
+    pc.addTransceiver('audio',{direction:'recvonly'});
+    pc.ontrack = ev => {
+      const stream = ev.streams[0] || new MediaStream([ev.track]);
+      // Chrome quirk: the stream must be attached to a muted audio element to flow
+      const a = new Audio(); a.muted = true; a.srcObject = stream;
+      const src = AC.createMediaStreamSource(stream);
+      src.connect(n.hp);
+      if(AC.state==='suspended') AC.resume();
+      q('.connect').textContent = 'متصل';
+    };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitIce(pc);
+    q('.offer').value = btoa(JSON.stringify(pc.localDescription));
+  }
+  q('.copyOffer').onclick = () => { q('.offer').select(); navigator.clipboard.writeText(q('.offer').value); };
+  q('.connect').onclick = async () => {
+    try{
+      const ans = JSON.parse(atob(q('.answer').value.trim()));
+      await ch.pc.setRemoteDescription(ans);
+      AC.resume();
+    }catch(e){ alert('كود الرد مش صحيح'); }
+  };
+  makeOffer();
+  apply();
+  channels.push(ch);
+}
+
+document.getElementById('addBtn').onclick = () => {
+  if(channels.length>=6){ alert('الحد الأقصى 6 مايكات'); return; }
+  createChannel(channels.length);
+};
+createChannel(0);
+
+// recording
+let rec=null, chunks=[];
+document.getElementById('recBtn').onclick = function(){
+  if(!rec){
+    chunks=[]; rec = new MediaRecorder(recDest.stream);
+    rec.ondataavailable = e => chunks.push(e.data);
+    rec.onstop = () => {
+      const blob = new Blob(chunks,{type:'audio/webm'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download='recording.webm'; a.click();
+    };
+    rec.start(); this.textContent='إيقاف التسجيل'; this.classList.add('on');
+  } else {
+    rec.stop(); rec=null; this.textContent='بدء التسجيل'; this.classList.remove('on');
+  }
+};
+
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
